@@ -23,6 +23,8 @@ pub enum Command {
     Account(AccountCommand),
     /// 保存済みアカウントのクオータを JSON で出力
     Quota(QuotaArgs),
+    /// ローカルの Web UI と JSON API を起動する
+    Web(WebArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -121,4 +123,29 @@ pub struct QuotaArgs {
     /// 整形して出力する
     #[arg(long)]
     pub pretty: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct WebArgs {
+    /// 待ち受けアドレス（既定はループバック）
+    #[arg(long, default_value = "127.0.0.1")]
+    pub bind: String,
+    /// 待ち受けポート
+    #[arg(long, default_value_t = 8788)]
+    pub port: u16,
+    /// 起動時のレポートに含めるモデル ID（既定は引数なしで全 section）
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Link の付与モデル一覧を既定で省く
+    #[arg(long)]
+    pub no_entitled: bool,
+    /// 到達エンドポイントのステータスを既定で省く
+    #[arg(long)]
+    pub no_surfaces: bool,
+    /// モデルカタログを既定で省く
+    #[arg(long)]
+    pub no_catalog: bool,
+    /// 共有トークン。指定すると全ルートで ?token= か x-odquota-token が必要
+    #[arg(long)]
+    pub token: Option<String>,
 }

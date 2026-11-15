@@ -47,6 +47,8 @@ odquota account add --label NAME (--control-key-env VAR | --stdin) [--runtime-ke
 odquota account list [--pretty]
 odquota account remove --label NAME
 odquota quota [--label NAME | --all] [--model MODEL] [--entitled] [--catalog] [--surfaces] [--pretty]
+odquota web [--bind ADDR] [--port PORT] [--model MODEL] [--token TOKEN]
+            [--no-entitled] [--no-surfaces] [--no-catalog]
 ```
 
 `import-amr` は `~/.amr/config.json` の `profiles.<name>` から
@@ -151,6 +153,64 @@ odquota quota [--label NAME | --all] [--model MODEL] [--entitled] [--catalog] [-
 
 逆に snapshot も summary も取れないアカウントは `ok:false` で `quota` を出さない（0 クレジットに見せない）。
 
+## Web UI と JSON API
+
+`odquota web` を実行すると、ローカルに画面と JSON API が同時に立つ。画面は同じ API を叩くだけなので、画面で見える情報と API が返す情報は常に一致する。
+
+```
+odquota web --port 8788
+```
+
+起動すると `http://127.0.0.1:8788/` を案内する。既定でループバックにのみ束縛する。`--bind 0.0.0.0` を明示しない限り外部からは届かない。
+
+### エンドポイント
+
+| メソッドとパス | 返すもの |
+| --- | --- |
+| `GET /` | 画面（単一 HTML、外部 JS/CSS を読み込まない） |
+| `GET /api` | 索引。section 名、クエリ引数、保存の保護方式 |
+| `GET /api/health` | `{"ok":true}` |
+| `GET /api/accounts` | 保存済みアカウントの一覧。**鍵は含まない** |
+| `GET /api/report` | 詳細レポート。既定は全 section 全 include |
+
+`/api/report` のクエリ:
+
+| 引数 | 意味 |
+| --- | --- |
+| `label` | 1 件に絞る（省略時は保存済み全件） |
+| `model` | `billing/preflight` を取るモデル ID |
+| `entitled` | `0`/`1`。Link の付与モデル一覧 |
+| `surfaces` | `0`/`1`。到達できるエンドポイントの HTTP ステータス |
+| `catalog` | `0`/`1`。公開モデルカタログ全件 |
+| `sections` | カンマ区切り。`identity,workspace,quota,surfaces,catalog,errors` |
+| `quotaSections` | カンマ区切り。`billing,plan,credits,wallet,windows,consumption,permissions,preflight,entitledModels,autoRecharge` |
+| `pretty` | `0`/`1`。整形出力 |
+| `token` | `--token` を付けて起動したときだけ必要 |
+
+### 情報を狭める
+
+`sections` と `quotaSections` は、指定した名前だけを残す。指定しなかった section は**キーごと消える**（空にして残すのではない）。`label` / `ok` / `complete` / `fetchedAt` は、どのアカウントの話か・読めたかが分からなくなるため常に残す。
+
+```
+curl -s 'http://127.0.0.1:8788/api/report?sections=identity,quota&quotaSections=windows&entitled=0&surfaces=0&catalog=0'
+```
+
+この例は識別情報と 5h/7d の残量だけを返す。存在しない section 名を渡すと 400 で弾き、有効な名前を応答に並べる（黙って無視しない）。
+
+`--no-entitled` / `--no-surfaces` / `--no-catalog` を付けると、起動時の既定からその取得を外す。クエリ側で `0` を渡しても同じ効果だが、`--catalog` は 1 リクエスト増えるので、常時不要なら起動時に切っておくと速い。
+
+### 認証
+
+`--token` を付けると全ルートが `?token=` か `x-odquota-token` ヘッダを要求する。ループバック以外へ束縛するときは付ける。一致判定はバイト長と全バイトの XOR を取る比較で、早期 return しない。
+
+トークンを付けない場合、そのポートに到達できる相手は誰でもクオータを読める。束縛先をループバックに留めるのはそのため。
+
+### 画面
+
+4 つのタブがある。概要は一覧と 5h/7d の残量、詳細は report の全 section をそのまま展開、生 JSON は受信バイトをそのまま表示、API は叩く URL と section の取捨選択を操作できる。
+
+画面は受信した JSON の形をそのまま辿って描く。フィールドを 1 つずつ HTML に写していないので、API に項目が増えれば画面にも自動で出る。値を `...` で切り詰めず、長い文字列は折り返し、表は横スクロールで受ける。
+
 ## 保存と暗号化
 
 保存先は単一のバイナリブロブ `accounts.dat`。書き込みは同一ディレクトリの一時ファイル → rename の原子置換。
@@ -237,6 +297,7 @@ cargo test
 | store | DPAPI / パスフレーズ往復、**保存バイトに鍵の平文が無いこと**、原子置換の残骸なし、破損検出、version 拒否 |
 | mock_api | 200 正常、401 無リトライ、403 の Cloudflare 検出、503 のリトライ、接続拒否、enabled 絞り込み |
 | cli | `--version`、空ストア、鍵を argv に取らないこと、e2e、部分失敗で exit 1、`import-amr` の重複拒否 |
+| web | `web` を実起動して実 HTTP で叩く。健康・索引・一覧に鍵が無いこと・既定で全 section・絞り込みで実際にバイトが減ること・未知 section は 400・未知 label は 400・トークン必須・GET 以外は 405・画面配信と ellipsis 不使用 |
 | live | 実 API。`ODQUOTA_LIVE_CONTROL_KEY` 未設定なら SKIP を明示して return する |
 
 ライブ検証は明示実行のみ:

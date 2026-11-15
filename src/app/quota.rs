@@ -13,11 +13,38 @@ use crate::output::print_json;
 use crate::report;
 use crate::store::{AccountEntry, Store};
 
-pub fn run_quota(args: QuotaArgs) -> Result<i32, AppError> {
-    let store = Store::resolve()?;
+/// Which optional stages a report should include. Shared by the CLI `quota`
+/// command and the web API so both produce exactly the same document shape.
+#[derive(Debug, Clone, Default)]
+pub struct FetchOptions {
+    pub model: Option<String>,
+    pub entitled: bool,
+    pub surfaces: bool,
+    pub catalog: bool,
+}
+
+impl FetchOptions {
+    /// Everything that can be fetched. This is what the web API returns when
+    /// the caller does not narrow the request.
+    pub fn all() -> Self {
+        Self {
+            model: None,
+            entitled: true,
+            surfaces: true,
+            catalog: true,
+        }
+    }
+}
+
+/// Fetch a report for every stored account, or only for `label` when given.
+pub fn fetch_report(
+    store: &Store,
+    label: Option<&str>,
+    options: &FetchOptions,
+) -> Result<Report, AppError> {
     let doc = store.load()?;
 
-    let selected: Vec<&AccountEntry> = match args.label.as_deref() {
+    let selected: Vec<&AccountEntry> = match label {
         Some(label) => {
             let entry = doc.find(label).ok_or_else(|| {
                 AppError::usage(format!("ラベル \"{label}\" は保存されていません"))
@@ -38,20 +65,32 @@ pub fn run_quota(args: QuotaArgs) -> Result<i32, AppError> {
 
     let mut accounts = Vec::with_capacity(selected.len());
     for entry in selected {
-        accounts.push(build_account_report(&api, entry, &args));
+        accounts.push(build_account_report(&api, entry, options));
     }
+
+    Ok(Report {
+        schema_version: OUTPUT_SCHEMA_VERSION,
+        generated_at: generated_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        storage: storage_info(store),
+        accounts,
+    })
+}
+
+pub fn run_quota(args: QuotaArgs) -> Result<i32, AppError> {
+    let store = Store::resolve()?;
+    let options = FetchOptions {
+        model: args.model.clone(),
+        entitled: args.entitled,
+        surfaces: args.surfaces,
+        catalog: args.catalog,
+    };
+    let out = fetch_report(&store, args.label.as_deref(), &options)?;
 
     // Exit 1 means the run did not satisfy everything the caller asked for,
     // including a missing optional stage. ok still tells the exact truth per
     // account: a row with ok=true, complete=false produced a real quota but
     // lacks one of the requested extras.
-    let any_incomplete = accounts.iter().any(|a| !a.complete);
-    let out = Report {
-        schema_version: OUTPUT_SCHEMA_VERSION,
-        generated_at: generated_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        storage: storage_info(&store),
-        accounts,
-    };
+    let any_incomplete = out.accounts.iter().any(|a| !a.complete);
     print_json(&out, args.pretty)?;
     Ok(if any_incomplete {
         EXIT_PARTIAL
@@ -60,7 +99,7 @@ pub fn run_quota(args: QuotaArgs) -> Result<i32, AppError> {
     })
 }
 
-fn build_account_report(api: &Api, entry: &AccountEntry, args: &QuotaArgs) -> AccountReport {
+fn build_account_report(api: &Api, entry: &AccountEntry, args: &FetchOptions) -> AccountReport {
     let now = Utc::now();
     let mut errors = Vec::new();
     let mut workspace_id = entry.workspace_id.clone();

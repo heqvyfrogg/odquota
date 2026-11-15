@@ -1,0 +1,585 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>odquota</title>
+<style>
+  :root {
+    --bg: #101317;
+    --panel: #171b21;
+    --panel2: #1b2027;
+    --line: #262c35;
+    --text: #d8dee7;
+    --dim: #8b95a3;
+    --accent: #4f9cf9;
+    --ok: #3fb27f;
+    --warn: #d3a24a;
+    --bad: #d96060;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.45 "Segoe UI", "Yu Gothic UI", system-ui, -apple-system, sans-serif;
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+  }
+  header {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+    flex-wrap: wrap;
+  }
+  .brand { font-weight: 600; letter-spacing: .02em; }
+  .brand span { color: var(--dim); font-weight: 400; margin-left: 8px; font-size: 12px; }
+  .spacer { flex: 1 1 auto; }
+  .controls {
+    display: flex; align-items: center; gap: 8px;
+    padding: 7px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+    flex-wrap: wrap;
+  }
+  label.chk {
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 26px; padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--panel2);
+    cursor: pointer; user-select: none; white-space: nowrap;
+  }
+  label.chk input[type=checkbox] { margin: 0; accent-color: var(--accent); }
+  label.chk input[type=text] {
+    border: 0; background: transparent; color: var(--text);
+    font: inherit; height: 18px; padding: 0; width: 168px; min-width: 0;
+  }
+  label.chk select {
+    border: 0; background: transparent; color: var(--text);
+    font: inherit; height: 20px; padding: 0; min-width: 0;
+  }
+  :focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
+  button {
+    height: 26px; padding: 0 11px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--panel2); color: var(--text);
+    font: inherit; cursor: pointer; white-space: nowrap;
+  }
+  button.primary { background: #17324f; border-color: #2f5c93; color: #cfe4ff; }
+  button:hover { border-color: #35404d; }
+  button:disabled { opacity: .5; cursor: default; }
+  .tabs {
+    display: flex; gap: 2px; padding: 0 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+    overflow-x: auto;
+  }
+  .tab {
+    height: 30px; padding: 0 11px;
+    border: 0; border-bottom: 2px solid transparent;
+    border-radius: 0; background: transparent; color: var(--dim);
+    white-space: nowrap;
+  }
+  .tab.active { color: var(--text); border-bottom-color: var(--accent); }
+  .status {
+    display: flex; align-items: center; gap: 10px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+    color: var(--dim); flex-wrap: wrap; min-height: 30px;
+  }
+  .status b { color: var(--text); font-weight: 600; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); flex: none; }
+  .dot.ok { background: var(--ok); }
+  .dot.bad { background: var(--bad); }
+  .dot.wait { background: var(--warn); }
+  main { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; }
+  .pane { display: none; flex: 1 1 auto; overflow: auto; padding: 12px; }
+  .pane.active { display: block; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 10px 12px 12px;
+    margin-bottom: 10px;
+  }
+  .card h2 {
+    margin: 0 0 8px;
+    font-size: 12px; font-weight: 600; color: var(--dim);
+    letter-spacing: .04em; text-transform: uppercase;
+  }
+  .kv { display: grid; grid-template-columns: minmax(150px, max-content) 1fr; gap: 0 14px; margin: 0; }
+  .kv dt { color: var(--dim); min-height: 28px; line-height: 28px; overflow-wrap: anywhere; }
+  .kv dd { margin: 0; min-height: 28px; line-height: 28px; overflow-wrap: anywhere; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td {
+    border-bottom: 1px solid var(--line);
+    padding: 0 12px 0 0;
+    text-align: left; height: 28px;
+    vertical-align: middle; white-space: nowrap;
+  }
+  th { color: var(--dim); font-weight: 600; font-size: 12px; }
+  .scroll-x { overflow-x: auto; }
+  td.wrap, th.wrap { white-space: normal; overflow-wrap: anywhere; min-width: 160px; }
+  .tag {
+    display: inline-block; padding: 1px 7px;
+    border-radius: 3px; border: 1px solid var(--line);
+    font-size: 12px; line-height: 18px;
+  }
+  .tag.ok { color: var(--ok); border-color: #28533f; }
+  .tag.warn { color: var(--warn); border-color: #554324; }
+  .tag.bad { color: var(--bad); border-color: #5a2e2e; }
+  .mono, code, pre { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+  pre {
+    margin: 0; padding: 12px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    white-space: pre-wrap; overflow-wrap: anywhere;
+    font-size: 12px;
+  }
+  .empty { color: var(--dim); padding: 6px 0; }
+  .sections { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .sections .chk { background: var(--panel); }
+  .sub { color: var(--dim); font-size: 12px; margin: 0 0 6px; }
+  #toast {
+    position: fixed; right: 14px; bottom: 14px;
+    padding: 7px 12px;
+    background: #1e2630; border: 1px solid #35404d;
+    border-radius: 4px; opacity: 0;
+    transition: opacity .15s ease; pointer-events: none;
+  }
+  #toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">odquota<span>Open Design quota</span></div>
+  <div class="spacer"></div>
+  <div class="mono" id="endpointInfo" style="color:var(--dim);font-size:12px"></div>
+</header>
+
+<div class="controls">
+  <label class="chk">アカウント
+    <select id="label"><option value="">全件</option></select>
+  </label>
+  <label class="chk">model
+    <input type="text" id="model" placeholder="deepseek-v4.1-flash">
+  </label>
+  <label class="chk"><input type="checkbox" id="i-entitled" checked>entitled</label>
+  <label class="chk"><input type="checkbox" id="i-surfaces" checked>surfaces</label>
+  <label class="chk"><input type="checkbox" id="i-catalog" checked>catalog</label>
+  <label class="chk"><input type="checkbox" id="i-pretty" checked>pretty</label>
+  <button class="primary" id="fetch">取得</button>
+  <button id="copy">応答 JSON をコピー</button>
+</div>
+
+<div class="tabs" id="tabs"></div>
+
+<div class="status">
+  <span class="dot" id="dot"></span>
+  <span id="statusText">未取得</span>
+  <span class="spacer"></span>
+  <span class="mono" id="timing" style="color:var(--dim)"></span>
+</div>
+
+<main>
+  <div class="pane active" data-pane="overview"></div>
+  <div class="pane" data-pane="detail"></div>
+  <div class="pane" data-pane="raw"></div>
+  <div class="pane" data-pane="api"></div>
+</main>
+
+<div id="toast"></div>
+
+<script>
+const ACCOUNT_SECTIONS = ["identity", "workspace", "quota", "surfaces", "catalog", "errors"];
+const QUOTA_SECTIONS = ["billing", "plan", "credits", "wallet", "windows", "consumption",
+                        "permissions", "preflight", "entitledModels", "autoRecharge"];
+
+const state = {
+  report: null,
+  rawText: "",
+  activeTab: "overview",
+  accounts: [],
+  sections: new Set(ACCOUNT_SECTIONS),
+  quotaSections: new Set(QUOTA_SECTIONS),
+};
+
+const el = (id) => document.getElementById(id);
+
+function esc(v) {
+  return String(v === null || v === undefined ? "" : v)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+function shown(v) {
+  if (v === null) return "null";
+  if (v === undefined) return "—";
+  if (v === "") return "(空文字)";
+  if (v === true) return "true";
+  if (v === false) return "false";
+  return esc(v);
+}
+
+function tag(v, kind) { return `<span class="tag ${kind || ""}">${esc(v)}</span>`; }
+
+function statusTag(code) {
+  if (code === undefined || code === null) return "—";
+  if (code === 200) return tag(code, "ok");
+  if (code >= 400 && code < 500) return tag(code, "warn");
+  return tag(code, "bad");
+}
+
+function toast(msg) {
+  const t = el("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(t._h);
+  t._h = setTimeout(() => t.classList.remove("show"), 1600);
+}
+
+function buildUrl() {
+  const p = new URLSearchParams();
+  const label = el("label").value;
+  const model = el("model").value.trim();
+  if (label) p.set("label", label);
+  if (model) p.set("model", model);
+  p.set("entitled", el("i-entitled").checked ? "1" : "0");
+  p.set("surfaces", el("i-surfaces").checked ? "1" : "0");
+  p.set("catalog", el("i-catalog").checked ? "1" : "0");
+  p.set("pretty", el("i-pretty").checked ? "1" : "0");
+  if (state.sections.size !== ACCOUNT_SECTIONS.length) {
+    p.set("sections", ACCOUNT_SECTIONS.filter((s) => state.sections.has(s)).join(","));
+  }
+  if (state.quotaSections.size !== QUOTA_SECTIONS.length) {
+    p.set("quotaSections", QUOTA_SECTIONS.filter((s) => state.quotaSections.has(s)).join(","));
+  }
+  return "/api/report?" + p.toString();
+}
+
+// ---------------------------------------------------------------- rendering
+// Rendering is shape-driven rather than field-driven: whatever the report
+// contains is displayed in full. A new field added to the API shows up here
+// without touching this file.
+
+function renderValue(v) {
+  if (Array.isArray(v)) {
+    if (v.length === 0) return '<span class="empty">(空配列)</span>';
+    if (v.every((x) => x === null || typeof x !== "object")) {
+      return esc(v.map((x) => (x === null ? "null" : x)).join(", "));
+    }
+    return renderTable(v);
+  }
+  if (v && typeof v === "object") {
+    return renderObject(v);
+  }
+  return shown(v);
+}
+
+function collectColumns(rows) {
+  const cols = [];
+  for (const r of rows) {
+    if (!r || typeof r !== "object") continue;
+    for (const k of Object.keys(r)) if (!cols.includes(k)) cols.push(k);
+  }
+  return cols;
+}
+
+function cellValue(v) {
+  if (Array.isArray(v)) {
+    if (v.length === 0) return "—";
+    if (v.every((x) => x === null || typeof x !== "object")) {
+      return esc(v.map((x) => (x === null ? "null" : x)).join(", "));
+    }
+    return esc(JSON.stringify(v));
+  }
+  if (v && typeof v === "object") return esc(JSON.stringify(v));
+  return shown(v);
+}
+
+function renderTable(rows) {
+  const cols = collectColumns(rows);
+  const head = cols.map((c) => `<th class="wrap">${esc(c)}</th>`).join("");
+  const body = rows.map((r) => {
+    if (!r || typeof r !== "object") return `<tr><td class="wrap">${shown(r)}</td></tr>`;
+    return "<tr>" + cols.map((c) => {
+      const v = r[c];
+      if (c === "httpStatus") return `<td>${statusTag(v)}</td>`;
+      return `<td class="wrap">${cellValue(v)}</td>`;
+    }).join("") + "</tr>";
+  }).join("");
+  return `<div class="scroll-x"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
+
+function renderObject(obj) {
+  const entries = Object.entries(obj);
+  if (!entries.length) return '<span class="empty">(空オブジェクト)</span>';
+  const rows = entries.map(([k, v]) => {
+    if (Array.isArray(v) || (v && typeof v === "object")) {
+      return `<dt>${esc(k)}</dt><dd>${renderValue(v)}</dd>`;
+    }
+    return `<dt>${esc(k)}</dt><dd>${v === null || v === "" ? shown(v) : esc(v)}</dd>`;
+  }).join("");
+  return `<dl class="kv">${rows}</dl>`;
+}
+
+function renderSection(title, value) {
+  return `<div class="card"><h2>${esc(title)}</h2>${renderValue(value)}</div>`;
+}
+
+function renderOverview() {
+  const pane = document.querySelector('.pane[data-pane="overview"]');
+  const r = state.report;
+  if (!r) {
+    pane.innerHTML = '<div class="empty">まだ取得していません。「取得」を押してください。</div>';
+    return;
+  }
+  let html = "";
+  const top = Object.assign({}, r);
+  delete top.accounts;
+  html += renderSection("report", top);
+
+  const accs = r.accounts || [];
+  if (!accs.length) { pane.innerHTML = html + '<div class="empty">アカウントがありません。</div>'; return; }
+
+  const rows = accs.map((a) => {
+    const q = a.quota || {};
+    const wins = Array.isArray(q.windows) ? q.windows : [];
+    const h5 = wins.find((w) => w.kind === "5h") || {};
+    const d7 = wins.find((w) => w.kind === "7d") || {};
+    const wallet = q.wallet || {};
+    return `<tr>
+      <td class="wrap">${esc(a.label)}</td>
+      <td>${a.ok ? tag("ok", "ok") : tag("失敗", "bad")}</td>
+      <td>${a.complete ? tag("完全", "ok") : tag("部分", "warn")}</td>
+      <td class="wrap">${shown(a.identity && a.identity.email)}</td>
+      <td>${shown(a.identity && a.identity.plan)}</td>
+      <td>${h5.remainingPercent !== undefined ? esc(h5.remainingPercent) + "%" : "—"}</td>
+      <td>${d7.remainingPercent !== undefined ? esc(d7.remainingPercent) + "%" : "—"}</td>
+      <td>${shown(wallet.balanceUsd)}</td>
+      <td>${Array.isArray(a.errors) ? a.errors.length : 0}</td>
+    </tr>`;
+  }).join("");
+
+  html += `<div class="card"><h2>一覧</h2><div class="scroll-x"><table>
+    <thead><tr><th class="wrap">label</th><th>ok</th><th>complete</th><th class="wrap">email</th>
+    <th>plan</th><th>5h 残</th><th>7d 残</th><th>wallet $</th><th>errors</th></tr></thead>
+    <tbody>${rows}</tbody></table></div></div>`;
+
+  for (const a of accs) {
+    const wins = Array.isArray(a.quota && a.quota.windows) ? a.quota.windows : [];
+    const errs = Array.isArray(a.errors) ? a.errors : [];
+    if (wins.length) html += renderSection(a.label + " — windows", wins);
+    if (errs.length) html += renderSection(a.label + " — errors", errs);
+  }
+  pane.innerHTML = html;
+}
+
+function renderDetail() {
+  const pane = document.querySelector('.pane[data-pane="detail"]');
+  const r = state.report;
+  if (!r) { pane.innerHTML = '<div class="empty">まだ取得していません。</div>'; return; }
+  let html = "";
+  for (const a of r.accounts || []) {
+    html += `<div class="card"><h2>${esc(a.label)}</h2>`;
+    const spine = {};
+    for (const k of ["label", "ok", "complete", "fetchedAt"]) {
+      if (k in a) spine[k] = a[k];
+    }
+    html += renderObject(spine);
+    html += "</div>";
+    for (const [k, v] of Object.entries(a)) {
+      if (["label", "ok", "complete", "fetchedAt"].includes(k)) continue;
+      html += renderSection(a.label + " · " + k, v);
+      if (k === "quota" && v && typeof v === "object") {
+        for (const [qk, qv] of Object.entries(v)) {
+          html += renderSection(a.label + " · quota." + qk, qv);
+        }
+      }
+    }
+  }
+  pane.innerHTML = html || '<div class="empty">アカウントがありません。</div>';
+}
+
+function renderRaw() {
+  const pane = document.querySelector('.pane[data-pane="raw"]');
+  const body = state.rawText || "まだ取得していません。";
+  pane.innerHTML = `<div class="card"><h2>応答そのまま</h2><div class="sub">${(state.rawText || "").length} bytes</div><pre>${esc(body)}</pre></div>`;
+}
+
+function renderApi() {
+  const pane = document.querySelector('.pane[data-pane="api"]');
+  const acctChips = ACCOUNT_SECTIONS.map((s) =>
+    `<label class="chk" data-acct="${s}"><input type="checkbox" ${state.sections.has(s) ? "checked" : ""}>${s}</label>`
+  ).join("");
+  const quotaChips = QUOTA_SECTIONS.map((s) =>
+    `<label class="chk" data-quota="${s}"><input type="checkbox" ${state.quotaSections.has(s) ? "checked" : ""}>${s}</label>`
+  ).join("");
+  const url = buildUrl();
+
+  pane.innerHTML = `
+    <div class="card">
+      <h2>返す情報を選ぶ</h2>
+      <div class="sub">アカウント直下の section</div>
+      <div class="sections">${acctChips}</div>
+      <div class="sub">quota の中の section</div>
+      <div class="sections">${quotaChips}</div>
+      <div class="sub">チェックを外すと、その section は応答から丸ごと消えます（空にして残すのではなく削除）。label / ok / complete / fetchedAt は常に残ります。</div>
+    </div>
+
+    <div class="card">
+      <h2>この画面が叩く URL</h2>
+      <pre>${esc(url)}</pre>
+      <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+        <button id="openRaw">ブラウザで開く</button>
+        <button id="copyUrl">URL をコピー</button>
+        <button id="copyCurl">curl 用にコピー</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>エンドポイント</h2>
+      ${renderTable([
+        { path: "GET /api", description: "索引。section 名とクエリ引数の一覧" },
+        { path: "GET /api/health", description: "稼働確認" },
+        { path: "GET /api/accounts", description: "保存済みアカウント。鍵は含まない" },
+        { path: "GET /api/report", description: "詳細レポート。クエリで section を絞る" },
+      ])}
+    </div>`;
+
+  for (const c of pane.querySelectorAll("[data-acct]")) {
+    c.querySelector("input").onchange = (e) => {
+      e.target.checked ? state.sections.add(c.dataset.acct) : state.sections.delete(c.dataset.acct);
+      renderApi();
+    };
+  }
+  for (const c of pane.querySelectorAll("[data-quota]")) {
+    c.querySelector("input").onchange = (e) => {
+      e.target.checked ? state.quotaSections.add(c.dataset.quota) : state.quotaSections.delete(c.dataset.quota);
+      renderApi();
+    };
+  }
+  el("openRaw").onclick = () => window.open(buildUrl(), "_blank", "noopener");
+  el("copyUrl").onclick = () => copy(buildUrl());
+  el("copyCurl").onclick = () => copy(`curl -s 'http://${location.host}${buildUrl()}'`);
+}
+
+function renderTabs() {
+  const tabs = [
+    ["overview", "概要"],
+    ["detail", "詳細"],
+    ["raw", "生 JSON"],
+    ["api", "API"],
+  ];
+  el("tabs").innerHTML = tabs.map(([id, name]) =>
+    `<button class="tab ${id === state.activeTab ? "active" : ""}" data-tab="${id}">${name}</button>`
+  ).join("");
+  for (const b of el("tabs").querySelectorAll(".tab")) {
+    b.onclick = () => {
+      state.activeTab = b.dataset.tab;
+      renderTabs();
+      for (const p of document.querySelectorAll(".pane")) {
+        p.classList.toggle("active", p.dataset.pane === state.activeTab);
+      }
+      renderActive();
+    };
+  }
+}
+
+function renderActive() {
+  if (state.activeTab === "overview") renderOverview();
+  else if (state.activeTab === "detail") renderDetail();
+  else if (state.activeTab === "raw") renderRaw();
+  else renderApi();
+}
+
+function renderAll() {
+  renderOverview();
+  renderDetail();
+  renderRaw();
+  renderApi();
+}
+
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("コピーしました");
+  } catch {
+    toast("コピーできませんでした");
+  }
+}
+
+async function loadAccounts() {
+  try {
+    const res = await fetch("/api/accounts", { headers: { Accept: "application/json" } });
+    const body = await res.json();
+    state.accounts = body.accounts || [];
+    const sel = el("label");
+    const keep = sel.value;
+    sel.innerHTML = '<option value="">全件</option>';
+    for (const a of state.accounts) {
+      const o = document.createElement("option");
+      o.value = a.label;
+      o.textContent = a.label;
+      sel.appendChild(o);
+    }
+    if (keep) sel.value = keep;
+    const st = body.storage || {};
+    el("endpointInfo").textContent =
+      "保存 " + state.accounts.length + " 件 / 保護 " + (st.protection || "?");
+  } catch (e) {
+    el("endpointInfo").textContent = "アカウント一覧を取得できません: " + e.message;
+  }
+}
+
+async function fetchReport() {
+  const btn = el("fetch");
+  btn.disabled = true;
+  el("dot").className = "dot wait";
+  el("statusText").textContent = "取得中…（Vela の API を叩いています）";
+  const started = performance.now();
+  const url = buildUrl();
+  try {
+    const res = await fetch(url, { headers: { Accept: "application/json" } });
+    state.rawText = await res.text();
+    let parsed = null;
+    try { parsed = JSON.parse(state.rawText); } catch { parsed = null; }
+    if (!res.ok) {
+      el("dot").className = "dot bad";
+      el("statusText").textContent = "HTTP " + res.status + " — " + (parsed && parsed.message ? parsed.message : "応答を解釈できません");
+      el("timing").textContent = Math.round(performance.now() - started) + " ms";
+      renderActive();
+      return;
+    }
+    state.report = parsed;
+    const accs = parsed.accounts || [];
+    const partial = accs.filter((a) => !a.complete).length;
+    el("dot").className = "dot ok";
+    el("statusText").textContent = "取得済み " + accs.length + " 件" + (partial ? "（部分 " + partial + " 件）" : "");
+    el("timing").textContent = Math.round(performance.now() - started) + " ms / " + state.rawText.length + " bytes";
+    renderAll();
+  } catch (e) {
+    el("dot").className = "dot bad";
+    el("statusText").textContent = "通信に失敗: " + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+el("fetch").onclick = fetchReport;
+el("copy").onclick = () => (state.rawText ? copy(state.rawText) : toast("まだ取得していません"));
+el("label").onchange = () => { if (state.report) fetchReport(); };
+
+renderTabs();
+renderActive();
+loadAccounts().then(() => { if (state.accounts.length) fetchReport(); });
+</script>
+</body>
+</html>

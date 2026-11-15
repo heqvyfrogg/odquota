@@ -14,3 +14,4 @@ pub mod model;
 pub mod output;
 pub mod report;
 pub mod store;
+pub mod web;
