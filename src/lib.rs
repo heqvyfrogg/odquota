@@ -7,6 +7,7 @@ pub mod amr;
 pub mod api;
 pub mod app;
 pub mod cli;
+pub mod compare;
 #[cfg(not(windows))]
 pub mod crypto;
 pub mod error;

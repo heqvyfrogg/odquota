@@ -95,6 +95,138 @@ impl Protection {
     }
 }
 
+/// One account after all stores have been read and merged.
+#[derive(Debug, Clone)]
+pub struct LoadedAccount {
+    pub entry: AccountEntry,
+    /// The store file this row was read from.
+    pub store: String,
+    /// Labels the same account carried in other stores. The row keeps the
+    /// first label; these are kept so a label the user knows still resolves.
+    pub aliases: Vec<String>,
+}
+
+/// A set of stores read as one account list.
+#[derive(Debug, Clone)]
+pub struct MergedStores {
+    pub stores: Vec<Store>,
+}
+
+impl MergedStores {
+    pub fn primary(&self) -> &Store {
+        &self.stores[0]
+    }
+
+    /// Every store that holds accounts, merged into one view.
+    ///
+    /// Two accounts normally live in one file, but a user can also end up with
+    /// several: a project keeping its credentials beside the project while the
+    /// personal ones sit under the OS data directory, or `ODQUOTA_EXTRA_HOME`
+    /// naming further directories. The report then has to show both instead of
+    /// whichever file happened to be resolved first.
+    ///
+    /// The primary store is listed first and wins on a duplicate label, so
+    /// merging never makes an already-addressable label ambiguous. A store that
+    /// fails to decrypt contributes its error rather than disappearing.
+    pub fn resolve_all() -> Result<MergedStores, AppError> {
+        let mut paths: Vec<PathBuf> = Vec::new();
+        let primary = Store::resolve()?;
+        paths.push(primary.path.clone());
+
+        for dir in extra_home_dirs() {
+            let candidate = dir.join("accounts.dat");
+            if !paths.contains(&candidate) {
+                paths.push(candidate);
+            }
+        }
+
+        let cwd_credentials = PathBuf::from("credentials").join("accounts.dat");
+        if cwd_credentials.exists() && !paths.contains(&cwd_credentials) {
+            paths.push(cwd_credentials);
+        }
+
+        let mut stores = Vec::with_capacity(paths.len());
+        for path in paths {
+            stores.push(Store::with_path(path));
+        }
+        Ok(MergedStores { stores })
+    }
+
+    /// Load every store and flatten them, primary first.
+    ///
+    /// Rows are deduplicated by the credential they carry, not by label: the
+    /// same account imported under two names into two files is one account,
+    /// and showing it twice would look like two quotas. The first occurrence
+    /// keeps the row and records the other labels as aliases, so a label the
+    /// user knows still resolves.
+    ///
+    /// A missing file is an empty store, not an error. A file that exists but
+    /// cannot be decrypted contributes its error, so the failure is visible
+    /// instead of silently reducing the account count.
+    pub fn load(&self) -> (Vec<LoadedAccount>, Vec<(String, String)>) {
+        let mut entries: Vec<LoadedAccount> = Vec::new();
+        let mut errors: Vec<(String, String)> = Vec::new();
+
+        for store in &self.stores {
+            let doc = match store.load() {
+                Ok(d) => d,
+                Err(e) => {
+                    errors.push((store.path.display().to_string(), e.message().to_string()));
+                    continue;
+                }
+            };
+            let source = store.path.display().to_string();
+            for entry in doc.accounts {
+                // The credential itself identifies the account; only its
+                // presence is compared, and it never leaves this function.
+                let duplicate = entries.iter_mut().find(|existing| {
+                    existing.entry.control_key == entry.control_key
+                        && existing.entry.api_url == entry.api_url
+                });
+                match duplicate {
+                    Some(existing) => {
+                        if !existing.aliases.contains(&entry.label) {
+                            existing.aliases.push(entry.label.clone());
+                        }
+                    }
+                    None => entries.push(LoadedAccount {
+                        entry,
+                        store: source.clone(),
+                        aliases: Vec::new(),
+                    }),
+                }
+            }
+        }
+        (entries, errors)
+    }
+
+    pub fn storage_infos(&self) -> Vec<crate::model::StorageInfo> {
+        self.stores
+            .iter()
+            .map(|s| crate::model::StorageInfo {
+                path: s.path.display().to_string(),
+                encrypted: s.encrypted(),
+                protection: s.protection().name().to_string(),
+            })
+            .collect()
+    }
+}
+
+/// Directories named by `ODQUOTA_EXTRA_HOME` (path-separator separated).
+fn extra_home_dirs() -> Vec<PathBuf> {
+    let raw = match std::env::var_os("ODQUOTA_EXTRA_HOME") {
+        Some(v) if !v.is_empty() => v,
+        _ => return Vec::new(),
+    };
+    let text = raw.to_string_lossy().to_string();
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    text.split(sep)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 pub struct Store {
     path: PathBuf,

@@ -123,6 +123,9 @@ pub struct QuotaArgs {
     /// 整形して出力する
     #[arg(long)]
     pub pretty: bool,
+    /// 全アカウントを横並びの表で見る（JSON は出さない）
+    #[arg(long)]
+    pub table: bool,
 }
 
 #[derive(Debug, Args)]

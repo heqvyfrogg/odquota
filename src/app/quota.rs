@@ -11,7 +11,7 @@ use crate::model::{
 };
 use crate::output::print_json;
 use crate::report;
-use crate::store::{AccountEntry, Store};
+use crate::store::{AccountEntry, LoadedAccount, MergedStores};
 
 /// Which optional stages a report should include. Shared by the CLI `quota`
 /// command and the web API so both produce exactly the same document shape.
@@ -36,25 +36,46 @@ impl FetchOptions {
     }
 }
 
-/// Fetch a report for every stored account, or only for `label` when given.
+/// Fetch a report for every account in every store, or only for `label`.
+///
+/// A user can hold accounts in more than one file: the OS data directory, a
+/// project's own `credentials/` directory, and any `ODQUOTA_EXTRA_HOME`
+/// directories. All of them are read so two accounts are shown together, which
+/// is the whole point of a quota viewer.
 pub fn fetch_report(
-    store: &Store,
+    stores: &MergedStores,
     label: Option<&str>,
     options: &FetchOptions,
 ) -> Result<Report, AppError> {
-    let doc = store.load()?;
+    let (entries, store_errors) = stores.load();
 
-    let selected: Vec<&AccountEntry> = match label {
+    let selected: Vec<&LoadedAccount> = match label {
         Some(label) => {
-            let entry = doc.find(label).ok_or_else(|| {
-                AppError::usage(format!("ラベル \"{label}\" は保存されていません"))
-            })?;
-            vec![entry]
+            // A merged label may be an alias of an account whose row kept a
+            // different name, so match either one.
+            let found = entries
+                .iter()
+                .find(|a| a.entry.label == label || a.aliases.iter().any(|x| x == label));
+            match found {
+                Some(entry) => vec![entry],
+                None => {
+                    return Err(AppError::usage(format!(
+                        "ラベル \"{label}\" は保存されていません"
+                    )))
+                }
+            }
         }
-        None => doc.accounts.iter().collect(),
+        None => entries.iter().collect(),
     };
 
     if selected.is_empty() {
+        // A store that failed to decrypt is not the same as an empty store; say
+        // which happened instead of asking the user to add an account.
+        if let Some((path, message)) = store_errors.first() {
+            return Err(AppError::store(format!(
+                "保存ファイルを読めません {path}: {message}"
+            )));
+        }
         return Err(AppError::empty(
             "保存済みアカウントがありません。先に `odquota account import-amr` か `odquota account add` を実行してください。",
         ));
@@ -64,34 +85,65 @@ pub fn fetch_report(
     let generated_at = Utc::now();
 
     let mut accounts = Vec::with_capacity(selected.len());
-    for entry in selected {
-        accounts.push(build_account_report(&api, entry, options));
+    for loaded in selected {
+        let mut account = build_account_report(&api, &loaded.entry, options);
+        account.store = Some(loaded.store.clone());
+        account.aliases = loaded.aliases.clone();
+        // A store that could not be read is reported on the row it would have
+        // belonged to, so a partial view never looks complete.
+        for (path, message) in &store_errors {
+            if path == &loaded.store {
+                account.complete = false;
+                account
+                    .errors
+                    .push(crate::model::StageError::new("store", message));
+            }
+        }
+        accounts.push(account);
     }
 
     Ok(Report {
         schema_version: OUTPUT_SCHEMA_VERSION,
         generated_at: generated_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        storage: storage_info(store),
+        storage: storage_info(stores.primary()),
+        stores: explained_stores(stores),
         accounts,
     })
 }
 
+/// The `stores` list only earns its place when it explains something: a report
+/// read from a single file keeps exactly the shape it had before.
+fn explained_stores(stores: &MergedStores) -> Vec<crate::model::StorageInfo> {
+    let infos = stores.storage_infos();
+    if infos.len() > 1 {
+        infos
+    } else {
+        Vec::new()
+    }
+}
+
 pub fn run_quota(args: QuotaArgs) -> Result<i32, AppError> {
-    let store = Store::resolve()?;
+    let stores = MergedStores::resolve_all()?;
     let options = FetchOptions {
         model: args.model.clone(),
         entitled: args.entitled,
         surfaces: args.surfaces,
         catalog: args.catalog,
     };
-    let out = fetch_report(&store, args.label.as_deref(), &options)?;
+    let out = fetch_report(&stores, args.label.as_deref(), &options)?;
 
     // Exit 1 means the run did not satisfy everything the caller asked for,
     // including a missing optional stage. ok still tells the exact truth per
     // account: a row with ok=true, complete=false produced a real quota but
     // lacks one of the requested extras.
     let any_incomplete = out.accounts.iter().any(|a| !a.complete);
-    print_json(&out, args.pretty)?;
+    if args.table {
+        // Side-by-side view of the same report: the JSON path stays the
+        // machine-readable one, and this is the one to read.
+        println!("{}", crate::compare::build(&out).render_text());
+    } else {
+        print_json(&out, args.pretty)?;
+    }
     Ok(if any_incomplete {
         EXIT_PARTIAL
     } else {
@@ -318,6 +370,8 @@ fn build_account_report(api: &Api, entry: &AccountEntry, args: &FetchOptions) ->
 
     AccountReport {
         label: entry.label.clone(),
+        store: None,
+        aliases: Vec::new(),
         ok: true,
         complete: errors.is_empty(),
         fetched_at: Some(now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),

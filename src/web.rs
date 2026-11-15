@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use crate::app::{fetch_report, FetchOptions};
 use crate::cli::WebArgs;
 use crate::error::{AppError, EXIT_OK};
-use crate::store::Store;
+use crate::store::{MergedStores, Store};
 
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
 const MAX_HEADERS: usize = 64;
@@ -50,15 +50,20 @@ const QUOTA_SECTIONS: &[&str] = &[
 ];
 
 struct ServerState {
+    /// The primary store drives writes and the storage banner; every store
+    /// contributes accounts, so the page lists all of them.
     store: Store,
+    stores: MergedStores,
     token: Option<String>,
     default_include: FetchOptions,
 }
 
 pub fn serve(args: WebArgs) -> Result<i32, AppError> {
-    let store = Store::resolve()?;
+    let stores = MergedStores::resolve_all()?;
+    let store = stores.primary().clone();
     let state = Arc::new(ServerState {
         store,
+        stores,
         token: args.token.clone().filter(|t| !t.trim().is_empty()),
         default_include: FetchOptions {
             model: args.model.clone(),
@@ -190,6 +195,20 @@ fn handle(mut stream: TcpStream, state: &ServerState) -> std::io::Result<()> {
             "application/json; charset=utf-8",
             r#"{"ok":true}"#,
         ),
+        "/api/compare" => match compare_payload(&req, state) {
+            Ok(Payload::Body(body)) => {
+                respond(&mut stream, 200, "application/json; charset=utf-8", &body)
+            }
+            Ok(Payload::ClientError(body)) => {
+                respond(&mut stream, 400, "application/json; charset=utf-8", &body)
+            }
+            Err(e) => respond(
+                &mut stream,
+                http_status_of(&e),
+                "application/json; charset=utf-8",
+                &error_body(error_code_of(&e), e.message()),
+            ),
+        },
         "/api/accounts" => match accounts_payload(state) {
             Ok(body) => respond(&mut stream, 200, "application/json; charset=utf-8", &body),
             Err(e) => respond(
@@ -419,19 +438,21 @@ enum Payload {
 }
 
 fn accounts_payload(state: &ServerState) -> Result<String, AppError> {
-    let doc = state.store.load()?;
-    let accounts: Vec<Value> = doc
-        .accounts
+    let (entries, store_errors) = state.stores.load();
+    let accounts: Vec<Value> = entries
         .iter()
-        .map(|a| {
+        .map(|loaded| {
+            let a = &loaded.entry;
             json!({
                 "label": a.label,
+                "aliases": loaded.aliases,
                 "apiUrl": a.api_url,
                 "linkUrl": a.link_url,
                 "workspaceId": a.workspace_id,
                 "hasRuntimeKey": a.runtime_key.is_some(),
                 "addedAt": a.added_at,
                 "source": a.source,
+                "store": loaded.store,
             })
         })
         .collect();
@@ -442,6 +463,11 @@ fn accounts_payload(state: &ServerState) -> Result<String, AppError> {
             "encrypted": state.store.encrypted(),
             "protection": state.store.protection().name(),
         },
+        "stores": state.stores.storage_infos(),
+        "storeErrors": store_errors
+            .iter()
+            .map(|(path, message)| json!({ "path": path, "message": message }))
+            .collect::<Vec<_>>(),
         "accounts": accounts,
     })
     .to_string())
@@ -495,7 +521,7 @@ fn report_payload(req: &Request, state: &ServerState) -> Result<Payload, AppErro
     };
 
     let label = req.param("label").filter(|s| !s.is_empty());
-    let report = fetch_report(&state.store, label, &include)?;
+    let report = fetch_report(&state.stores, label, &include)?;
     let mut value = serde_json::to_value(&report)
         .map_err(|e| AppError::store(format!("レポートを JSON 化できません: {e}")))?;
 
@@ -505,6 +531,54 @@ fn report_payload(req: &Request, state: &ServerState) -> Result<Payload, AppErro
         serde_json::to_string_pretty(&value)
     } else {
         serde_json::to_string(&value)
+    }
+    .map_err(|e| AppError::store(format!("JSON を作れません: {e}")))?;
+
+    Ok(Payload::Body(body))
+}
+
+/// The side-by-side view of the same report. The web tab and the CLI `--table`
+/// both come from `compare::build`, so they cannot disagree.
+fn compare_payload(req: &Request, state: &ServerState) -> Result<Payload, AppError> {
+    let include = FetchOptions {
+        model: req
+            .param("model")
+            .map(str::to_string)
+            .filter(|s| !s.is_empty())
+            .or_else(|| state.default_include.model.clone()),
+        entitled: req
+            .flag("entitled")
+            .unwrap_or(state.default_include.entitled),
+        surfaces: req
+            .flag("surfaces")
+            .unwrap_or(state.default_include.surfaces),
+        catalog: req.flag("catalog").unwrap_or(state.default_include.catalog),
+    };
+    let label = req.param("label").filter(|s| !s.is_empty());
+    let report = fetch_report(&state.stores, label, &include)?;
+
+    // text is the same grid the CLI prints, so a browser and a terminal show
+    // the identical layout and neither has its own rendering rules.
+    let comparison = crate::compare::build(&report);
+    let mut body = serde_json::to_value(comparison.to_out())
+        .map_err(|e| AppError::store(format!("比較表を JSON 化できません: {e}")))?;
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert(
+            "generatedAt".to_string(),
+            serde_json::Value::String(report.generated_at.clone()),
+        );
+        if req.flag("text").unwrap_or(false) {
+            obj.insert(
+                "text".to_string(),
+                serde_json::Value::String(comparison.render_text()),
+            );
+        }
+    }
+
+    let body = if req.flag("pretty").unwrap_or(false) {
+        serde_json::to_string_pretty(&body)
+    } else {
+        serde_json::to_string(&body)
     }
     .map_err(|e| AppError::store(format!("JSON を作れません: {e}")))?;
 
@@ -532,7 +606,7 @@ fn project(value: &mut Value, sections: &[String], quota_sections: &[String]) {
         top.retain(|k, _| {
             matches!(
                 k.as_str(),
-                "schemaVersion" | "generatedAt" | "storage" | "accounts"
+                "schemaVersion" | "generatedAt" | "storage" | "stores" | "accounts"
             )
         });
     }
@@ -564,6 +638,16 @@ fn api_index(state: &ServerState) -> String {
             { "path": "/api", "description": "この索引" },
             { "path": "/api/health", "description": "稼働確認" },
             { "path": "/api/accounts", "description": "保存済みアカウントの一覧（鍵は含まない）" },
+            {
+                "path": "/api/compare",
+                "description": "全アカウントを横並びで比較する表。text=1 で CLI と同じ文字の表も返す",
+                "query": {
+                    "label": "1 件に絞る（省略時は全件）",
+                    "model": "billing/preflight を取るモデル ID",
+                    "text": "0/1。CLI の --table と同じ文字列を text フィールドに入れる",
+                    "pretty": "0/1。整形出力"
+                }
+            },
             {
                 "path": "/api/report",
                 "description": "詳細レポート。省略時は全 section・全 include",

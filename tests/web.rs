@@ -7,7 +7,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -112,7 +112,16 @@ impl Drop for WebServer {
 }
 
 /// Start `odquota web --port 0` and wait for the address line on stderr.
-fn start_web(home: &PathBuf, api_base: &str, extra: &[&str]) -> WebServer {
+fn start_web(home: &Path, api_base: &str, extra: &[&str]) -> WebServer {
+    start_web_with_extra(home, api_base, extra, None)
+}
+
+fn start_web_with_extra(
+    home: &Path,
+    api_base: &str,
+    extra: &[&str],
+    extra_home: Option<&Path>,
+) -> WebServer {
     let stderr_path = home.join("web-stderr.log");
     let stderr_file = fs::File::create(&stderr_path).expect("create stderr file");
 
@@ -127,9 +136,14 @@ fn start_web(home: &PathBuf, api_base: &str, extra: &[&str]) -> WebServer {
     ]);
     cmd.args(extra);
     cmd.env("ODQUOTA_HOME", home)
-        .env("ODQUOTA_PASSPHRASE", "odquota-web-test")
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(stderr_file));
+        .env("ODQUOTA_PASSPHRASE", "odquota-web-test");
+    // Extra stores are declared through the same variable the CLI and the
+    // server both honour, so the tests exercise that path rather than a
+    // test-only hook.
+    if let Some(v) = extra_home {
+        cmd.env("ODQUOTA_EXTRA_HOME", v);
+    }
+    cmd.stdout(Stdio::null()).stderr(Stdio::from(stderr_file));
 
     // The account is registered before the server starts, pointing at the mock.
     let add = Command::new(bin())
@@ -194,6 +208,41 @@ fn start_web(home: &PathBuf, api_base: &str, extra: &[&str]) -> WebServer {
         base,
         stderr_path,
     }
+}
+
+/// Add a second account to a second store, then point the server at both.
+///
+/// `start_web` only creates one store; this one reproduces the real situation
+/// where the personal store and a project store each hold an account.
+fn add_second_store(home: &Path, api_base: &str, label: &str) -> PathBuf {
+    let second = home.join("second");
+    fs::create_dir_all(&second).expect("create second store dir");
+    let add = Command::new(bin())
+        .args([
+            "account",
+            "add",
+            "--label",
+            label,
+            "--control-key-env",
+            "ODQUOTA_TEST_KEY_2",
+            "--api-url",
+            api_base,
+            "--link-url",
+            api_base,
+            "--workspace",
+            "ws-mock",
+        ])
+        .env("ODQUOTA_HOME", &second)
+        .env("ODQUOTA_PASSPHRASE", "odquota-web-test")
+        .env("ODQUOTA_TEST_KEY_2", "tp_test_key_value_second")
+        .output()
+        .expect("account add second");
+    assert!(
+        add.status.success(),
+        "second account add failed: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    second
 }
 
 /// Minimal HTTP/1.1 GET over a raw socket. Returns (status, body).
@@ -470,6 +519,59 @@ fn ui_page_is_served_and_has_no_ellipsis_trimming() {
         !text.contains("text-overflow: ellipsis"),
         "UI must not trim values with an ellipsis"
     );
+
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn two_stores_are_listed_and_compared_together() {
+    let home = temp_home("two");
+    let api = serve_mock_api();
+    let second = add_second_store(&home, &api, "second");
+    let server = start_web_with_extra(&home, &api, &[], Some(second.as_path()));
+
+    let (code, body) = get(&server.base, "/api/accounts", &[]);
+    assert_eq!(code, 200, "body: {body}");
+    let json: Value = serde_json::from_str(&body).expect("JSON");
+    assert_eq!(
+        json["accounts"].as_array().unwrap().len(),
+        2,
+        "both stores must contribute an account: {body}"
+    );
+    assert_eq!(json["stores"].as_array().unwrap().len(), 2);
+    // Each row names the file it came from, so two rows are attributable.
+    for account in json["accounts"].as_array().unwrap() {
+        assert!(account["store"].is_string(), "row has no store: {account}");
+    }
+
+    let (code, body) = get(&server.base, "/api/compare?text=1", &[]);
+    assert_eq!(code, 200, "body: {body}");
+    let json: Value = serde_json::from_str(&body).expect("JSON");
+    let columns = json["columns"].as_array().unwrap();
+    assert_eq!(
+        columns.len(),
+        2,
+        "comparison must have one column per account"
+    );
+    assert!(json["text"].as_str().unwrap().contains("項目"));
+    // The text grid must hold both labels, or the comparison is not side by side.
+    for column in columns {
+        assert!(json["text"]
+            .as_str()
+            .unwrap()
+            .contains(column.as_str().unwrap()));
+    }
+
+    // The report itself must carry both, with the store that produced each.
+    let (code, body) = get(
+        &server.base,
+        "/api/report?entitled=0&surfaces=0&catalog=0",
+        &[],
+    );
+    assert_eq!(code, 200);
+    let json: Value = serde_json::from_str(&body).expect("JSON");
+    assert_eq!(json["accounts"].as_array().unwrap().len(), 2);
+    assert_eq!(json["stores"].as_array().unwrap().len(), 2);
 
     let _ = fs::remove_dir_all(&home);
 }

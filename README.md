@@ -46,7 +46,8 @@ odquota account add --label NAME (--control-key-env VAR | --stdin) [--runtime-ke
                     [--api-url URL] [--link-url URL] [--workspace ID] [--force]
 odquota account list [--pretty]
 odquota account remove --label NAME
-odquota quota [--label NAME | --all] [--model MODEL] [--entitled] [--catalog] [--surfaces] [--pretty]
+odquota quota [--label NAME | --all] [--model MODEL] [--entitled] [--catalog] [--surfaces]
+             [--pretty | --table]
 odquota web [--bind ADDR] [--port PORT] [--model MODEL] [--token TOKEN]
             [--no-entitled] [--no-surfaces] [--no-catalog]
 ```
@@ -172,6 +173,7 @@ odquota web --port 8788
 | `GET /api/health` | `{"ok":true}` |
 | `GET /api/accounts` | 保存済みアカウントの一覧。**鍵は含まない** |
 | `GET /api/report` | 詳細レポート。既定は全 section 全 include |
+| `GET /api/compare` | 全アカウントの比較表。`text=1` で CLI と同じ文字の表も返す |
 
 `/api/report` のクエリ:
 
@@ -207,7 +209,7 @@ curl -s 'http://127.0.0.1:8788/api/report?sections=identity,quota&quotaSections=
 
 ### 画面
 
-4 つのタブがある。概要は一覧と 5h/7d の残量、詳細は report の全 section をそのまま展開、生 JSON は受信バイトをそのまま表示、API は叩く URL と section の取捨選択を操作できる。
+5 つのタブがある。比較は全アカウントの横並び、概要は一覧と 5h/7d の残量、詳細は report の全 section をそのまま展開、生 JSON は受信バイトをそのまま表示、API は叩く URL と section の取捨選択を操作できる。
 
 画面は受信した JSON の形をそのまま辿って描く。フィールドを 1 つずつ HTML に写していないので、API に項目が増えれば画面にも自動で出る。値を `...` で切り詰めず、長い文字列は折り返し、表は横スクロールで受ける。
 
@@ -284,6 +286,38 @@ Cloudflare が遮断するため、UA 無しのクライアントは 403 にな�
 アカウントは `controlKey` 単位で閉じており、1 つのキーで他アカウントを引く経路は無い。
 2 件目以降は、そのアカウント自身のキーが必要。
 
+### 保存先が複数ある場合
+
+アカウントは 1 つのファイルにだけ居るとは限らない。個人用の保存先と、プロジェクト配下の
+`credentials/accounts.dat` の両方に居ることがある。`quota` と `web` は次の順で全部を読み、
+1 つのレポートにまとめる。
+
+1. `ODQUOTA_HOME`（未設定なら OS のデータディレクトリ）
+2. `ODQUOTA_EXTRA_HOME`（`;`（Windows）か `:`（Unix）区切りで複数指定できる）
+3. カレントディレクトリの `credentials/accounts.dat`（存在するときだけ）
+
+同じ `controlKey` と同じ API URL を持つ行は 1 アカウントとして畳む。別名で 2 回取り込んだ
+同じアカウントを 2 行に増やすと、クオータが 2 つあるように見えてしまうため。畳んだ側の
+ラベルは `aliases` に残るので、`--label` はどちらの名前でも解決する。
+
+レポートには `stores`（読んだファイルの一覧）と、各行の `store`（その行の出所）が付く。
+ファイルが 1 つだけなら `stores` は出さない（従来と同じ形）。
+読めなかったファイルは黙って落とさず `errors` に `stage: "store"` として残す。
+
+### 横並びで見る
+
+```
+odquota quota --table --model deepseek-v4.1-flash
+```
+
+全アカウントを 1 行 1 項目で横に並べる。JSON は出さない。`--pretty` と排他で、
+既定は今まで通り JSON なので、既存のパイプはそのまま動く。
+表は全文字を出し、列幅は内容から決める。日本語のラベルは 2 セルとして数えるので、
+全角が混ざっても列がずれない。
+
+Web の「比較」タブは同じ表を出す。`GET /api/compare?text=1` は CLI が印字する文字列を
+そのまま `text` に入れて返すので、端末と画面で別々の整形をしていない。
+
 ## テスト
 
 ```
@@ -297,6 +331,7 @@ cargo test
 | store | DPAPI / パスフレーズ往復、**保存バイトに鍵の平文が無いこと**、原子置換の残骸なし、破損検出、version 拒否 |
 | mock_api | 200 正常、401 無リトライ、403 の Cloudflare 検出、503 のリトライ、接続拒否、enabled 絞り込み |
 | cli | `--version`、空ストア、鍵を argv に取らないこと、e2e、部分失敗で exit 1、`import-amr` の重複拒否 |
+| compare | 横並び表の列幅（全角を 2 セルとして数える）と、値の欠損を空欄のまま残すこと |
 | web | `web` を実起動して実 HTTP で叩く。健康・索引・一覧に鍵が無いこと・既定で全 section・絞り込みで実際にバイトが減ること・未知 section は 400・未知 label は 400・トークン必須・GET 以外は 405・画面配信と ellipsis 不使用 |
 | live | 実 API。`ODQUOTA_LIVE_CONTROL_KEY` 未設定なら SKIP を明示して return する |
 

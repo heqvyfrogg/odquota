@@ -7,9 +7,11 @@ use chrono::Utc;
 use crate::amr;
 use crate::cli::{AccountCommand, ImportAmrArgs};
 use crate::error::{AppError, EXIT_OK};
-use crate::model::{AccountListItem, AccountListOutput, StorageInfo, OUTPUT_SCHEMA_VERSION};
+use crate::model::{
+    AccountListItem, AccountListOutput, StorageInfo, StoreFailureOut, OUTPUT_SCHEMA_VERSION,
+};
 use crate::output::print_json;
-use crate::store::{AccountEntry, Store};
+use crate::store::{AccountEntry, MergedStores, Store};
 
 pub fn run_account(cmd: AccountCommand) -> Result<i32, AppError> {
     let store = Store::resolve()?;
@@ -90,21 +92,41 @@ fn add(store: &Store, args: crate::cli::AddArgs) -> Result<i32, AppError> {
 }
 
 fn list(store: &Store, pretty: bool) -> Result<i32, AppError> {
-    let doc = store.load()?;
+    // The list must show what `quota` will report. Reading only the primary
+    // store made `account list` claim one account while the quota report
+    // showed two, which is the confusion this command exists to prevent.
+    let stores = MergedStores::resolve_all()?;
+    let (entries, store_errors) = stores.load();
     let out = AccountListOutput {
         schema_version: OUTPUT_SCHEMA_VERSION,
         storage: storage_info(store),
-        accounts: doc
-            .accounts
+        stores: if stores.stores.len() > 1 {
+            stores.storage_infos()
+        } else {
+            Vec::new()
+        },
+        accounts: entries
             .iter()
-            .map(|a| AccountListItem {
-                label: a.label.clone(),
-                api_url: a.api_url.clone(),
-                link_url: a.link_url.clone(),
-                workspace_id: a.workspace_id.clone(),
-                has_runtime_key: a.runtime_key.is_some(),
-                added_at: a.added_at.clone(),
-                source: a.source.clone(),
+            .map(|loaded| {
+                let a = &loaded.entry;
+                AccountListItem {
+                    label: a.label.clone(),
+                    aliases: loaded.aliases.clone(),
+                    store: loaded.store.clone(),
+                    api_url: a.api_url.clone(),
+                    link_url: a.link_url.clone(),
+                    workspace_id: a.workspace_id.clone(),
+                    has_runtime_key: a.runtime_key.is_some(),
+                    added_at: a.added_at.clone(),
+                    source: a.source.clone(),
+                }
+            })
+            .collect(),
+        store_errors: store_errors
+            .iter()
+            .map(|(path, message)| StoreFailureOut {
+                path: path.clone(),
+                message: message.clone(),
             })
             .collect(),
     };

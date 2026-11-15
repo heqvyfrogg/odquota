@@ -142,6 +142,7 @@
     white-space: pre-wrap; overflow-wrap: anywhere;
     font-size: 12px;
   }
+  .group { color: var(--text); font-weight: 600; background: var(--panel2); }
   .empty { color: var(--dim); padding: 6px 0; }
   .sections { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
   .sections .chk { background: var(--panel); }
@@ -189,7 +190,8 @@
 </div>
 
 <main>
-  <div class="pane active" data-pane="overview"></div>
+  <div class="pane active" data-pane="compare"></div>
+  <div class="pane" data-pane="overview"></div>
   <div class="pane" data-pane="detail"></div>
   <div class="pane" data-pane="raw"></div>
   <div class="pane" data-pane="api"></div>
@@ -203,9 +205,10 @@ const QUOTA_SECTIONS = ["billing", "plan", "credits", "wallet", "windows", "cons
                         "permissions", "preflight", "entitledModels", "autoRecharge"];
 
 const state = {
+  comparison: null,
   report: null,
   rawText: "",
-  activeTab: "overview",
+  activeTab: "compare",
   accounts: [],
   sections: new Set(ACCOUNT_SECTIONS),
   quotaSections: new Set(QUOTA_SECTIONS),
@@ -332,6 +335,63 @@ function renderObject(obj) {
 
 function renderSection(title, value) {
   return `<div class="card"><h2>${esc(title)}</h2>${renderValue(value)}</div>`;
+}
+
+// The comparison is rendered from the server's own grid: the text the CLI
+// prints arrives as `text` and is shown verbatim, and the structured rows
+// drive a real table. Neither view computes a number the report did not.
+function renderCompare() {
+  const pane = document.querySelector('.pane[data-pane="compare"]');
+  const c = state.comparison;
+  if (!c) {
+    pane.innerHTML = '<div class="empty">まだ取得していません。「取得」を押してください。</div>';
+    return;
+  }
+  const cols = c.columns || [];
+  if (!cols.length) {
+    pane.innerHTML = '<div class="empty">比較できるアカウントがありません。</div>';
+    return;
+  }
+
+  const groups = [];
+  for (const row of c.rows || []) {
+    let g = groups.find((x) => x.name === row.group);
+    if (!g) {
+      g = { name: row.group, rows: [] };
+      groups.push(g);
+    }
+    g.rows.push(row);
+  }
+
+  const head = `<tr><th class="wrap">項目</th>${cols.map((name, i) => {
+    const note = (c.notes || [])[i] || "";
+    return `<th class="wrap">${esc(name)}${note ? `<div class="sub" style="margin:0;font-weight:400">${esc(note)}</div>` : ""}</th>`;
+  }).join("")}</tr>`;
+
+  const body = groups.map((g) => {
+    const ghead = `<tr><th colspan="${cols.length + 1}" class="group">${esc(g.name)}</th></tr>`;
+    const rows = g.rows.map((row) => {
+      const cells = cols.map((_, i) => {
+        const v = (row.values || [])[i];
+        if (v === "" || v === undefined || v === null) {
+          return '<td class="wrap" style="color:var(--dim)">—</td>';
+        }
+        return `<td class="wrap">${esc(v)}</td>`;
+      }).join("");
+      return `<tr><td class="wrap">${esc(row.label)}</td>${cells}</tr>`;
+    }).join("");
+    return ghead + rows;
+  }).join("");
+
+  const text = c.text
+    ? `<div class="card"><h2>CLI と同じ表</h2><pre>${esc(c.text)}</pre></div>`
+    : "";
+
+  pane.innerHTML =
+    `<div class="card"><h2>${cols.length} アカウントの比較</h2>
+      <div class="sub">値はレポートの生値。空欄はレポートが持っていない項目で、推測では埋めていません。</div>
+      <div class="scroll-x"><table><thead>${head}</thead><tbody>${body}</tbody></table></div>
+    </div>` + text;
 }
 
 function renderOverview() {
@@ -473,6 +533,7 @@ function renderApi() {
 
 function renderTabs() {
   const tabs = [
+    ["compare", "比較"],
     ["overview", "概要"],
     ["detail", "詳細"],
     ["raw", "生 JSON"],
@@ -494,13 +555,15 @@ function renderTabs() {
 }
 
 function renderActive() {
-  if (state.activeTab === "overview") renderOverview();
+  if (state.activeTab === "compare") renderCompare();
+  else if (state.activeTab === "overview") renderOverview();
   else if (state.activeTab === "detail") renderDetail();
   else if (state.activeTab === "raw") renderRaw();
   else renderApi();
 }
 
 function renderAll() {
+  renderCompare();
   renderOverview();
   renderDetail();
   renderRaw();
@@ -559,6 +622,14 @@ async function fetchReport() {
       return;
     }
     state.report = parsed;
+    // The comparison comes from its own endpoint so both views share one
+    // implementation instead of each formatting the report separately.
+    try {
+      const cres = await fetch("/api/compare?text=1&pretty=0", { headers: { Accept: "application/json" } });
+      state.comparison = cres.ok ? await cres.json() : null;
+    } catch {
+      state.comparison = null;
+    }
     const accs = parsed.accounts || [];
     const partial = accs.filter((a) => !a.complete).length;
     el("dot").className = "dot ok";

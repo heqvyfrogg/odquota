@@ -400,8 +400,33 @@ pub struct RechargeMonth {
 pub struct Report {
     pub schema_version: u32,
     pub generated_at: String,
+    /// The store the first account came from. Kept for compatibility with
+    /// callers that read a single-store report.
     pub storage: StorageInfo,
+    /// Every store that contributed an account, in the order they were read.
+    /// Two accounts living in two files is a normal state, and a report has to
+    /// say so rather than pretend one file produced both.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stores: Vec<StorageInfo>,
     pub accounts: Vec<AccountReport>,
+}
+
+/// Side-by-side comparison, as the web comparison tab and the CLI table both
+/// render it. Values are strings exactly as the report holds them.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComparisonOut {
+    pub columns: Vec<String>,
+    pub notes: Vec<String>,
+    pub rows: Vec<ComparisonRowOut>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComparisonRowOut {
+    pub group: String,
+    pub label: String,
+    pub values: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -418,6 +443,14 @@ pub struct StorageInfo {
 #[serde(rename_all = "camelCase")]
 pub struct AccountReport {
     pub label: String,
+    /// The store file this row was read from. Present whenever a report spans
+    /// more than one store, so a reader can tell two same-named accounts apart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub store: Option<String>,
+    /// Other labels that resolve to this same account. A credential imported
+    /// under two names is one account; the aliases keep both names usable.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
     /// True when the base quota was obtained. Answers "did the read work".
     pub ok: bool,
     /// True when `ok` and every stage the caller asked for succeeded. A
@@ -447,6 +480,8 @@ impl AccountReport {
     pub fn failed(label: &str, errors: Vec<StageError>) -> Self {
         Self {
             label: label.to_string(),
+            store: None,
+            aliases: Vec::new(),
             ok: false,
             complete: false,
             fetched_at: None,
@@ -779,13 +814,32 @@ impl StageError {
 pub struct AccountListOutput {
     pub schema_version: u32,
     pub storage: StorageInfo,
+    /// Present only when accounts came from more than one file.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stores: Vec<StorageInfo>,
     pub accounts: Vec<AccountListItem>,
+    /// Files that exist but could not be read. Never dropped silently: an
+    /// unreadable store changes what the list means.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub store_errors: Vec<StoreFailureOut>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreFailureOut {
+    pub path: String,
+    pub message: String,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountListItem {
     pub label: String,
+    /// Labels that resolve to this same account from another store.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    /// The file this row was read from.
+    pub store: String,
     pub api_url: String,
     pub link_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
