@@ -1,10 +1,13 @@
 //! HTTP access to the Vela control plane and Link.
 //!
-//! Two rules are baked in here:
+//! Three rules are baked in here:
 //!   * a non-empty `User-Agent` is always sent, because Cloudflare in front of
 //!     `/api/v1/billing/summary` rejects Go's default agent,
 //!   * the bearer token never appears in an error message, a stage error code,
-//!     or any serialized output.
+//!     or any serialized output,
+//!   * trust comes from the OS certificate store (plus any explicitly named
+//!     bundle), so a TLS-inspecting proxy works, and no root is trusted that
+//!     the operator did not install.
 
 use std::time::Duration;
 
@@ -41,22 +44,93 @@ impl ApiFailure {
     }
 }
 
+/// Explain a transport failure with the whole cause chain.
+///
+/// `reqwest`'s own display text is "error sending request for url (...)", which
+/// hides the reason. Behind a TLS-inspecting proxy the reason is the handshake,
+/// so the chain is the only thing that tells an operator what to fix.
+fn transport_message(path: &str, e: &reqwest::Error) -> String {
+    let mut parts: Vec<String> = vec![e.to_string()];
+    let mut source = std::error::Error::source(e);
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !text.is_empty() && !parts.iter().any(|p| p == &text) {
+            parts.push(text);
+        }
+        source = cause.source();
+    }
+
+    let mut message = format!("{path} へ接続できません: {}", parts.join(": "));
+    let lower = message.to_lowercase();
+    if lower.contains("certificate")
+        || lower.contains("unknownissuer")
+        || lower.contains("handshake")
+        || lower.contains("証明書")
+    {
+        message.push_str(
+            "（TLS 証明書を検証できませんでした。TLS を検査するプロキシ配下なら、\
+             その CA を OS の証明書ストアに追加するか ODQUOTA_CA_BUNDLE で指定してください）",
+        );
+    }
+    message
+}
+
 pub struct Api {
     client: Client,
 }
 
 impl Api {
     pub fn new() -> Result<Self, ApiFailure> {
-        let client = Client::builder()
+        let mut builder = Client::builder()
             .user_agent(USER_AGENT)
-            .timeout(REQUEST_TIMEOUT)
-            .build()
-            .map_err(|e| ApiFailure {
-                http_status: None,
-                code: None,
-                message: format!("HTTP クライアントを作れません: {e}"),
-                cloudflare_block: false,
-            })?;
+            .timeout(REQUEST_TIMEOUT);
+
+        // The proxy comes from the environment only. An unusable value fails
+        // the client instead of quietly connecting direct, which would hide the
+        // mistake and bypass whatever policy the proxy enforces.
+        match crate::proxy_env::resolve() {
+            Ok(Some(proxy)) => {
+                let mut reqwest_proxy =
+                    reqwest::Proxy::all(&proxy.url).map_err(|e| ApiFailure {
+                        http_status: None,
+                        code: None,
+                        message: format!("{} のプロキシ URL を解釈できません: {e}", proxy.source),
+                        cloudflare_block: false,
+                    })?;
+                if let Some(no_proxy) = proxy.no_proxy.as_deref() {
+                    reqwest_proxy = reqwest_proxy.no_proxy(reqwest::NoProxy::from_string(no_proxy));
+                }
+                builder = builder.proxy(reqwest_proxy);
+            }
+            Ok(None) => {}
+            Err(message) => {
+                return Err(ApiFailure {
+                    http_status: None,
+                    code: None,
+                    message,
+                    cloudflare_block: false,
+                })
+            }
+        }
+
+        // OS roots are loaded by the rustls-native-roots feature. Anything the
+        // operator names here is added on top, and a bundle that cannot be read
+        // is reported rather than silently leaving the client with less trust
+        // than the operator asked for.
+        let roots = crate::tls_roots::load();
+        for warning in &roots.warnings {
+            eprintln!("odquota: 警告: {warning}");
+        }
+        for cert in roots.certs {
+            builder = builder.add_root_certificate(cert);
+        }
+
+        let client = builder.build().map_err(|e| ApiFailure {
+            http_status: None,
+            code: None,
+            message: format!("HTTP クライアントを作れません: {e}"),
+            cloudflare_block: false,
+        })?;
         Ok(Self { client })
     }
 
@@ -84,7 +158,7 @@ impl Api {
                     last = Some(ApiFailure {
                         http_status: None,
                         code: None,
-                        message: format!("{path} へ接続できません: {e}"),
+                        message: transport_message(path, &e),
                         cloudflare_block: false,
                     });
                     if !retryable || attempt == MAX_ATTEMPTS {

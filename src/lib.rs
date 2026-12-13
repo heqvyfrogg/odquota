@@ -13,6 +13,8 @@ pub mod crypto;
 pub mod error;
 pub mod model;
 pub mod output;
+pub mod proxy_env;
 pub mod report;
 pub mod store;
+pub mod tls_roots;
 pub mod web;

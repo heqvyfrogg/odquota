@@ -280,6 +280,51 @@ Cloudflare が遮断するため、UA 無しのクライアントは 403 にな�
 
 モデル別のクレジット内訳は API が返さないため取得できない。`usageCount` は回数のみ。
 
+## プロキシと TLS 検査
+
+TLS を検査するプロキシ配下では、応答がそのプロキシの CA で再署名される。信頼の根拠は OS の
+証明書ストアで、ビルドに同梱した固定のルート一覧ではない。プロキシの CA を OS にインストール
+していれば、追加設定なしで接続できる。
+
+| 環境 | 読む場所 |
+| --- | --- |
+| Windows | 現在ユーザーの `ROOT`（OS 経由）と `LocalMachine\ROOT`（本ツールが追加で読む） |
+| Linux | `/etc/ssl/certs` などのシステムストア（`SSL_CERT_FILE` も反映） |
+| macOS | キーチェーン（OS 経由） |
+
+CA がストアに入っていない場合は、バンドルを明示できる。
+
+```
+ODQUOTA_CA_BUNDLE=/path/to/proxy-ca.pem odquota quota
+ODQUOTA_CA_BUNDLE=/path/to/ca-dir/ odquota quota   # *.pem / *.crt / *.cer を全部読む
+```
+
+`ODQUOTA_CA_BUNDLE` が未設定なら `SSL_CERT_FILE` を見る。どちらも未設定なら OS のストアだけで判断し、
+読めなかったバンドルは警告として stderr に出し、黙って信頼範囲を狭めない。
+
+### プロキシ
+
+次の環境変数を読む。上にあるものが優先される。
+
+1. `ALL_PROXY` / `all_proxy`
+2. `HTTPS_PROXY` / `https_proxy`
+3. `HTTP_PROXY` / `http_proxy`
+
+`NO_PROXY` / `no_proxy`（`*` は全対象）も反映する。`host:port` だけを書いた場合は `http://` を補う。
+
+いずれも未設定なら直接接続する。以前と同じ挙動で、プロキシを勝手に推測しない。
+値が URL として解釈できない場合は、直接接続へ落とさずにエラーで止める。プロキシを設定したのに
+黙って迂回する方が危険なため。
+
+### 失敗時の表示
+
+TLS で弾かれた場合、応答は原因の連鎖まで含めて出す。
+
+```
+/api/v1/workspaces へ接続できません: ... invalid peer certificate: UnknownIssuer
+（TLS 証明書を検証できませんでした。TLS を検査するプロキシ配下なら、その CA を OS の証明書ストアに追加するか ODQUOTA_CA_BUNDLE で指定してください）
+```
+
 ## 複数アカウント
 
 `account add` / `import-amr --label` で複数登録でき、`quota` は既定で全件を 1 つの JSON にまとめる。
@@ -334,6 +379,8 @@ cargo test
 | compare | 横並び表の列幅（全角を 2 セルとして数える）と、値の欠損を空欄のまま残すこと |
 | web | `web` を実起動して実 HTTP で叩く。健康・索引・一覧に鍵が無いこと・既定で全 section・絞り込みで実際にバイトが減ること・未知 section は 400・未知 label は 400・トークン必須・GET 以外は 405・画面配信と ellipsis 不使用 |
 | live | 実 API。`ODQUOTA_LIVE_CONTROL_KEY` 未設定なら SKIP を明示して return する |
+| proxy_tls | 使い捨て CA で署名したローカル HTTPS サーバーと CONNECT プロキシを実際に立て、CA バンドル無しでは握手が拒否され、バンドルありでは通ること、`HTTPS_PROXY` 経由のトンネルが実際に張られること、未設定なら直接接続すること、不正なプロキシ値は直接接続へ落とさず失敗することを確認 |
+| tls_roots | PEM 分割、壊れたブロックの無視、存在しないバンドルの警告、Windows のマシン ROOT が読めること |
 
 ライブ検証は明示実行のみ:
 
