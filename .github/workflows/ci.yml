@@ -104,9 +104,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      # The notes file lives in the repo, so the job must check it out; without
-      # this step body_path silently resolves to nothing and the release ships
-      # with an empty body.
+      # The notes live in CHANGELOG.md, so the job must check the repo out; a
+      # missing source made an earlier release ship with an empty body.
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
@@ -114,6 +113,22 @@ jobs:
           merge-multiple: true
       - name: List artifacts
         run: ls -la dist
+      # Slice exactly one version's section out of the changelog, so the body
+      # can never disagree with the file it came from, and can never accumulate
+      # entries from earlier releases.
+      - name: Extract release notes for this tag
+        run: |
+          set -euo pipefail
+          heading="## ${GITHUB_REF_NAME}"
+          awk -v want="$heading" '
+            $0 == want { capture = 1; print; next }
+            capture && /^## / { exit }
+            capture { print }
+          ' CHANGELOG.md > release-notes.md
+          test -s release-notes.md
+          # Exactly one top-level heading keeps the published body single-version.
+          test "$(grep -c '^## ' release-notes.md)" -eq 1
+          cat release-notes.md
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
@@ -121,4 +136,4 @@ jobs:
           generate_release_notes: false
           # The title must be the version alone, with no descriptive text.
           name: ${{ github.ref_name }}
-          body_path: RELEASE_NOTES.md
+          body_path: release-notes.md
